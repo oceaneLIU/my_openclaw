@@ -1,0 +1,28 @@
+# 环境变量（重要！不要提交）
+.env
+*.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.Python
+venv/
+env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# 日志和临时文件
+logs/
+*.log
+temp_files/
+
+# Docker
+*.tar
+
+# OS
+.DS_Store
+Thumbs.db

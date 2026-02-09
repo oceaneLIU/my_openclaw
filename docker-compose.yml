@@ -1,0 +1,98 @@
+version: '3.8'
+
+services:
+  # FastAPI Web 服务
+  web:
+    build: .
+    container_name: openclaw-web
+    ports:
+      - "8000:8000"
+    environment:
+      - APP_ENV=production
+    env_file:
+      - .env
+    depends_on:
+      - redis
+      - mysql
+    volumes:
+      - ./app:/app/app
+      - ./logs:/app/logs
+      - ./temp_files:/app/temp_files
+    restart: unless-stopped
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+  # Celery Worker
+  celery-worker:
+    build: .
+    container_name: openclaw-celery-worker
+    env_file:
+      - .env
+    depends_on:
+      - redis
+      - mysql
+    volumes:
+      - ./app:/app/app
+      - ./logs:/app/logs
+      - ./temp_files:/app/temp_files
+    restart: unless-stopped
+    command: celery -A app.tasks.celery_app worker --loglevel=info --concurrency=4
+
+  # Celery Beat (定时任务调度器，可选)
+  celery-beat:
+    build: .
+    container_name: openclaw-celery-beat
+    env_file:
+      - .env
+    depends_on:
+      - redis
+    volumes:
+      - ./app:/app/app
+    restart: unless-stopped
+    command: celery -A app.tasks.celery_app beat --loglevel=info
+
+  # Redis
+  redis:
+    image: redis:7-alpine
+    container_name: openclaw-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+
+  # MySQL
+  mysql:
+    image: mysql:8.0
+    container_name: openclaw-mysql
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-openclaw}
+      MYSQL_USER: ${MYSQL_USER:-openclaw}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-openclawpassword}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/init.sql
+    restart: unless-stopped
+
+  # Nginx (反向代理，生产环境使用)
+  nginx:
+    image: nginx:alpine
+    container_name: openclaw-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - web
+    restart: unless-stopped
+    profiles:
+      - production
+
+volumes:
+  redis_data:
+  mysql_data:
