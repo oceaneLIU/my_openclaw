@@ -68,6 +68,10 @@ class TextGenerator:
         Returns:
             生成的祝福语文本
         """
+        # 判断是否是春节场景
+        is_spring_festival = any(kw in user_request for kw in 
+            ["拜年", "新年", "春节", "过年", "蛇年", "新春"])
+        
         # 构建提示词
         prompt = f"用户请求：{user_request}\n\n"
         
@@ -85,7 +89,30 @@ class TextGenerator:
         if tone:
             prompt += f"语气风格：{tone.value}\n"
         
-        prompt += f"""
+        # 春节专用要求
+        if is_spring_festival:
+            prompt += f"""
+请生成 {num_versions} 个蛇年春节祝福语版本。
+
+【重要要求】
+1. 2025年是蛇年，可以巧妙融入蛇的吉祥寓意
+2. 根据对方身份调整风格：
+   - 领导/长辈：尊敬但不谄媚
+   - 同事/朋友：轻松亲切
+   - 客户：专业有诚意
+3. 避免烂大街的套话，要有新意
+4. 长度适中（50-100字），适合微信发送
+5. 如果用户提到对方特点，一定要融入！
+
+请输出 {num_versions} 个版本，风格分别是：
+1. 正式版（适合领导/客户）
+2. 温馨版（适合家人/好友）
+3. 创意版（有趣/新颖）
+
+每个版本前标注【正式版】【温馨版】【创意版】。
+"""
+        else:
+            prompt += f"""
 请根据以上信息，生成 {num_versions} 个不同版本的祝福语。
 
 要求：
@@ -102,28 +129,34 @@ class TextGenerator:
                 "role": "system",
                 "content": """你是一个专业的文案撰写专家，擅长根据不同场景和关系写出真诚、个性化的祝福语。
 你的文案特点是：
-- 避免千篇一律的套话
+- 避免千篇一律的套话（如"万事如意、心想事成"这种要少用）
 - 善于捕捉细节，让对方感受到用心
-- 语言自然流畅，不生硬"""
+- 语言自然流畅，像朋友说话一样
+- 会根据对方身份调整措辞"""
             },
             {"role": "user", "content": prompt}
         ]
         
         try:
-            response = await self.llm.chat(messages, temperature=0.8)
-            return self._format_greeting_response(response)
+            response = await self.llm.chat(messages, temperature=0.85)
+            return self._format_greeting_response(response, is_spring_festival)
         except Exception as e:
             logger.error(f"Error generating greeting: {e}")
             return "抱歉，生成祝福语时出现错误，请稍后重试。"
     
-    def _format_greeting_response(self, response: str) -> str:
+    def _format_greeting_response(self, response: str, is_spring_festival: bool = False) -> str:
         """格式化祝福语响应"""
-        # 添加分隔和说明
-        formatted = "🎊 为你生成了以下祝福语：\n\n"
-        formatted += "─" * 20 + "\n\n"
+        if is_spring_festival:
+            formatted = "🧧 **蛇年祝福语已生成**\n\n"
+        else:
+            formatted = "🎊 **为你生成了以下祝福语：**\n\n"
+        
         formatted += response.strip()
-        formatted += "\n\n" + "─" * 20
-        formatted += "\n\n💡 觉得哪个好？可以直接复制使用，或告诉我你想修改哪里~"
+        formatted += "\n\n─" * 1
+        formatted += "\n\n💡 **使用提示：**"
+        formatted += "\n• 直接复制喜欢的版本发送"
+        formatted += "\n• 不满意？告诉我「换一批」或「更正式/更活泼一点」"
+        formatted += "\n• 想针对特定人？说「这个人喜欢XX」我帮你定制"
         
         return formatted
     

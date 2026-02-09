@@ -11,6 +11,7 @@ import logging
 from app.config import settings
 from app.wechat.handler import router as wechat_router
 from app.db.database import init_db
+from app.stats.admin import admin_router
 
 # 配置日志
 logging.basicConfig(
@@ -63,6 +64,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 # 注册路由
 app.include_router(wechat_router, prefix="/wechat", tags=["微信"])
+app.include_router(admin_router, prefix="/admin", tags=["管理后台"])
 
 
 # 健康检查

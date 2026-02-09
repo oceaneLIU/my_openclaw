@@ -16,8 +16,16 @@ from app.tools.text_generator import TextGenerator
 from app.memory.learning import interaction_learner, context_builder
 from app.memory.user_memory import memory_manager
 from app.memory.contact_graph import contact_manager
+from app.stats.tracker import stats_tracker
 
 logger = logging.getLogger(__name__)
+
+
+# 春节祝福关键词
+SPRING_FESTIVAL_KEYWORDS = [
+    "拜年", "祝福", "新年", "春节", "过年", "蛇年", "新春",
+    "恭喜发财", "万事如意", "身体健康", "阖家欢乐"
+]
 
 
 def run_async(coro):
@@ -37,7 +45,8 @@ def process_user_message(
     content: str,
     msg_type: str = "text",
     msg_id: str = None,
-    media_id: str = None
+    media_id: str = None,
+    is_new_user: bool = False
 ):
     """
     处理用户消息
@@ -48,10 +57,18 @@ def process_user_message(
         msg_type: 消息类型
         msg_id: 消息ID
         media_id: 媒体文件ID（如果是图片/语音）
+        is_new_user: 是否是新用户
     """
     logger.info(f"Processing message from {user_openid}: {content[:50]}...")
     
     try:
+        # 追踪数据
+        run_async(stats_tracker.track_active_user(user_openid))
+        run_async(stats_tracker.track_message(msg_type, "chat"))
+        
+        if is_new_user:
+            run_async(stats_tracker.track_new_user(user_openid))
+        
         # 根据消息类型处理
         if msg_type == "text":
             result = run_async(_process_text_message(user_openid, content))
@@ -87,19 +104,35 @@ async def _process_text_message(user_openid: str, content: str) -> str:
     """
     content_lower = content.lower().strip()
     
-    # 特殊命令处理
+    # ============ 特殊命令处理 ============
+    
     # 帮助命令
-    if content_lower in ["帮助", "help", "?", "？"]:
+    if content_lower in ["帮助", "help", "?", "？", "菜单"]:
         return get_help_message()
+    
+    # 重新生成命令
+    if content_lower in ["换一批", "再来一个", "重新生成", "不满意", "换一换"]:
+        return "好的！请再次告诉我你想给谁写祝福，我重新帮你生成~\n\n例如：「帮我给张总写个拜年短信」"
     
     # 查看/管理记忆
     if content_lower in ["我的记忆", "你记得什么", "查看记忆"]:
+        await stats_tracker.track_feature_use("memory_view", user_openid)
         return await _show_user_memory(user_openid)
     
     if content_lower in ["清除记忆", "忘掉我", "删除记忆"]:
         return await _clear_user_memory(user_openid)
     
-    # 获取个性化上下文
+    # 反馈命令
+    if content_lower.startswith("反馈") or content_lower.startswith("建议"):
+        feedback_content = content[2:].strip() if len(content) > 2 else ""
+        if feedback_content:
+            await stats_tracker.track_feedback(user_openid, "suggestion", feedback_content)
+            return "感谢你的反馈！我们会认真考虑你的建议 💪"
+        else:
+            return "请告诉我你的反馈或建议，例如：\n「反馈 希望能支持图片处理」"
+    
+    # ============ 获取个性化上下文 ============
+    
     personalized_context = await context_builder.build_personalized_context(
         user_id=user_openid,
         current_message=content
@@ -121,26 +154,60 @@ async def _process_text_message(user_openid: str, content: str) -> str:
     else:
         system_prompt = base_system_prompt
     
-    # 判断任务类型
-    task_type = "chat"
+    # ============ 判断任务类型并处理 ============
     
-    # 拜年/祝福场景 - 使用专门的生成器
-    if any(kw in content for kw in ["拜年", "祝福", "新年", "春节", "生日快乐"]):
+    task_type = "chat"
+    response = ""
+    should_add_share_prompt = False
+    
+    # 春节/拜年祝福场景 - 核心场景，重点优化
+    if any(kw in content for kw in SPRING_FESTIVAL_KEYWORDS):
         task_type = "greeting"
+        await stats_tracker.track_feature_use("greeting", user_openid)
+        await stats_tracker.track_message("text", "greeting")
+        
         generator = TextGenerator()
         response = await generator.generate_greeting(content)
+        should_add_share_prompt = True  # 祝福场景添加分享引导
+    
+    # 生日祝福
+    elif "生日" in content:
+        task_type = "greeting"
+        await stats_tracker.track_feature_use("greeting", user_openid)
+        
+        generator = TextGenerator()
+        response = await generator.generate_greeting(content)
+        should_add_share_prompt = True
+    
+    # 默认：智能对话
     else:
-        # 默认：智能对话
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": content}
         ]
         response = await llm_router.chat(messages)
     
-    # 后台学习（不阻塞主流程）
+    # ============ 添加分享引导（祝福场景） ============
+    
+    if should_add_share_prompt:
+        response += "\n\n" + get_share_prompt()
+    
+    # ============ 后台学习 ============
+    
     asyncio.create_task(_learn_from_interaction(user_openid, content, response, task_type))
     
     return response
+
+
+def get_share_prompt() -> str:
+    """获取分享引导语"""
+    import random
+    prompts = [
+        "---\n💡 觉得好用？长按公众号名片分享给朋友~",
+        "---\n🎁 分享给朋友，一起写出有心意的祝福！",
+        "---\n✨ 好东西要分享！朋友也在为祝福词发愁吗？",
+    ]
+    return random.choice(prompts)
 
 
 async def _learn_from_interaction(
@@ -256,30 +323,24 @@ def get_help_message() -> str:
     """获取帮助信息"""
     return """📋 **任务传输助手使用指南**
 
-🎊 **祝福语生成**
-发送：「帮我给张总写一条拜年短信」
-我会根据你的要求生成个性化祝福语
+🧧 **春节祝福（热门）**
+发送：「帮我给张总写个拜年短信」
+更多玩法：
+• 「给我妈写个新年祝福，温馨一点」
+• 「帮我给客户写个蛇年祝福，专业一些」
+• 「这个人喜欢钓鱼」→ 我会融入特点
 
 📄 **PDF 处理**
-直接发送 PDF 文件，然后告诉我你想要：
-- 「拆成3份」- 平均拆分
-- 「合并」- 合并多个 PDF
-
-💬 **聊天分析**
-发送聊天记录截图，我可以帮你：
-- 分析对方性格
-- 生成回复建议
-- 写个性化祝福
+直接发送 PDF 文件，然后说：
+• 「拆成3份」
+• 「提取第5-10页」
 
 🧠 **我会记住你**
-用得越多，我越懂你：
-- 自动记住你提到的人
-- 学习你的表达偏好
-- 发送「我的记忆」查看我记住了什么
-- 发送「清除记忆」删除所有记忆
+• 发「我的记忆」查看我记住了什么
+• 发「清除记忆」删除所有记忆
 
-❓ **其他问题**
-直接发消息问我任何问题~
+💬 **反馈建议**
+发「反馈 你的建议」告诉我你的想法
 
 ---
-有问题随时找我！😊"""
+🎁 觉得好用？分享给朋友一起用吧！"""
